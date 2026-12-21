@@ -96,6 +96,10 @@ const roomRef = ref<
 
 defineExpose({
   openCallSettings: () => (roomRef.value as { openCallSettings?: () => void })?.openCallSettings?.(),
+  applyStoredDevices: () =>
+    (
+      roomRef.value as { applyStoredDevices?: () => Promise<void> }
+    )?.applyStoredDevices?.(),
 });
 
 watch(

@@ -1,10 +1,12 @@
 const STORAGE_KEY = "nonza_desktop_shortcuts";
+const PTT_MODE_KEY = "nonza_push_to_talk_mode";
 
 export const DEFAULT_SHORTCUTS = {
   audio: "CommandOrControl+Shift+M",
   video: "CommandOrControl+Shift+V",
   leave: "CommandOrControl+Shift+H",
   sound: "CommandOrControl+Shift+O",
+  ptt: "CommandOrControl+Shift+Space",
 } as const;
 
 export type ShortcutBindings = {
@@ -12,6 +14,7 @@ export type ShortcutBindings = {
   video: string;
   leave: string;
   sound: string;
+  ptt: string;
 };
 
 export function getStoredShortcuts(): ShortcutBindings {
@@ -25,6 +28,7 @@ export function getStoredShortcuts(): ShortcutBindings {
       video: parsed.video ?? DEFAULT_SHORTCUTS.video,
       leave: parsed.leave ?? DEFAULT_SHORTCUTS.leave,
       sound: parsed.sound ?? DEFAULT_SHORTCUTS.sound,
+      ptt: parsed.ptt ?? DEFAULT_SHORTCUTS.ptt,
     };
   } catch {
     return { ...DEFAULT_SHORTCUTS };
@@ -35,6 +39,27 @@ export function storeShortcuts(bindings: ShortcutBindings): void {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(bindings));
+  } catch {
+    // ignore
+  }
+}
+
+export function getPushToTalkMode(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return localStorage.getItem(PTT_MODE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setPushToTalkMode(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(PTT_MODE_KEY, enabled ? "1" : "0");
+    window.dispatchEvent(
+      new CustomEvent("nonza-ptt-mode", { detail: { enabled } }),
+    );
   } catch {
     // ignore
   }
@@ -93,12 +118,9 @@ export function isMouseShortcut(s: string): boolean {
 
 export function isKeyboardShortcut(s: string): boolean {
   const t = s.trim();
-  return t.includes("+") && !isMouseShortcut(t);
+  return t.length > 0 && !isMouseShortcut(t);
 }
 
-// Доп. кнопки мыши:
-// - DOM MouseEvent.button=3 => "Mouse4" (назад)
-// - DOM MouseEvent.button=4 => "Mouse5" (вперёд)
 export function pointerEventToShortcut(e: PointerEvent): string {
   if (e.pointerType !== "mouse") return "";
   if (e.button === 3 || e.button === 8) return "Mouse4";
@@ -107,10 +129,6 @@ export function pointerEventToShortcut(e: PointerEvent): string {
 }
 
 export function mouseEventToShortcut(e: MouseEvent): string {
-  // Standard mapping:
-  // - 3 => Back
-  // - 4 => Forward
-  // Some platforms may differ, but this covers the common case.
   if (e.button === 3 || e.button === 8) return "Mouse4";
   if (e.button === 4 || e.button === 9) return "Mouse5";
   return "";
@@ -132,5 +150,8 @@ export function getKeyboardShortcutsOrDefaults(
     sound: isKeyboardShortcut(shortcuts.sound)
       ? shortcuts.sound
       : DEFAULT_SHORTCUTS.sound,
+    ptt: isKeyboardShortcut(shortcuts.ptt)
+      ? shortcuts.ptt
+      : DEFAULT_SHORTCUTS.ptt,
   };
 }

@@ -44,6 +44,7 @@ logs/
 # Build artifacts
 build/
 tmp/
+.dumps/
 
 node_modules/
 .turbo/

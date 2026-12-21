@@ -873,6 +873,7 @@ import {
   setStoredDefaultVideoQuality,
   type VideoQualityLevel,
   toggleOutputMuted,
+  getPushToTalkMode,
   readTableChatOpenForRoom,
   writeTableChatOpenForRoom,
   readTableDiceOpenForRoom,
@@ -969,8 +970,16 @@ function participantColorFor(p: LocalParticipant | RemoteParticipant): string {
   );
 }
 
+async function applyStoredDevices(): Promise<void> {
+  await switchAudioInputDevice();
+  if (mediaState.value.isVideoEnabled) {
+    await switchVideoInputDevice();
+  }
+}
+
 defineExpose({
   openCallSettings: handleSettings,
+  applyStoredDevices,
 });
 
 const { state: e2eeState } = useE2EE(() => props.livekitRoom);
@@ -1295,6 +1304,7 @@ const {
   state: mediaState,
   toggleVideo,
   toggleAudio,
+  setAudioEnabled,
   toggleScreenShare,
   switchAudioInputDevice,
   switchVideoInputDevice,
@@ -1394,6 +1404,7 @@ useMeetingHotkeys({
   toggleVideo,
   toggleScreenShare: props.previewMode ? undefined : toggleScreenShare,
   leaveRoom: handleDisconnect,
+  setAudioEnabled,
   enabled: () => !!props.livekitRoom,
 });
 useTauriGlobalShortcuts({
@@ -1402,6 +1413,7 @@ useTauriGlobalShortcuts({
   toggleScreenShare: props.previewMode ? undefined : toggleScreenShare,
   leaveRoom: handleDisconnect,
   toggleOutputMute: toggleOutputMuted,
+  setAudioEnabled,
   enabled: () => !!props.livekitRoom,
 });
 
@@ -1417,7 +1429,11 @@ watch(
     initialMediaStateApplied.value = true;
     const stored = getStoredMediaState(shortCode);
     nextTick(() => {
-      if (stored.micEnabled && !mediaState.value.isAudioEnabled) {
+      if (
+        stored.micEnabled &&
+        !mediaState.value.isAudioEnabled &&
+        !getPushToTalkMode()
+      ) {
         toggleAudio();
       }
       if (stored.videoEnabled && !mediaState.value.isVideoEnabled) {
@@ -1578,7 +1594,7 @@ async function handleSaveSettings() {
       await (audioSettingsRef.value as any).saveSettings();
     }
 
-    if (audioSettingsChanged && mediaState.value.isAudioEnabled) {
+    if (audioSettingsChanged) {
       try {
         await switchAudioInputDevice();
       } catch (error) {

@@ -429,6 +429,7 @@ const livekitRoom = computed(() => connectionState.value.livekitRoom);
 
 defineExpose({
   openCallSettings: () => connectedRoomViewRef.value?.openCallSettings?.(),
+  applyStoredDevices: () => connectedRoomViewRef.value?.applyStoredDevices?.(),
   updateParticipantColor,
   updateParticipantName,
   disconnect,

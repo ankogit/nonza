@@ -60,28 +60,16 @@ export function useParticipantTracks(props: UseParticipantTracksProps) {
 
   function doAttachVideoTrack(track: MediaStreamTrack) {
     if (!videoElement.value || !track) return;
-    if (videoElement.value.srcObject) {
-      const oldStream = videoElement.value.srcObject as MediaStream;
-      oldStream.getTracks().forEach((t) => {
-        if (t !== track) t.stop();
-      });
-    }
     videoElement.value.srcObject = new MediaStream([track]);
     videoTrack.value = track;
-    videoElement.value.load();
     videoElement.value.play().catch(() => {});
   }
 
   async function doAttachAudioTrack(track: MediaStreamTrack) {
     if (!audioElement.value || !track) return;
-    if (audioElement.value.srcObject) {
-      const oldStream = audioElement.value.srcObject as MediaStream;
-      oldStream.getTracks().forEach((t) => t.stop());
-    }
     audioElement.value.srcObject = new MediaStream([track]);
     audioTrack.value = track;
     await applyStoredOutputDevice(audioElement.value);
-    audioElement.value.load();
     audioElement.value.play().catch(() => {});
   }
 
@@ -373,14 +361,10 @@ export function useParticipantTracks(props: UseParticipantTracksProps) {
       unsubscribe();
       unsubscribe = null;
     }
-    if (videoElement.value?.srcObject) {
-      const stream = videoElement.value.srcObject as MediaStream;
-      stream.getTracks().forEach((t) => t.stop());
+    if (videoElement.value) {
       videoElement.value.srcObject = null;
     }
-    if (audioElement.value?.srcObject) {
-      const stream = audioElement.value.srcObject as MediaStream;
-      stream.getTracks().forEach((t) => t.stop());
+    if (audioElement.value) {
       audioElement.value.srcObject = null;
     }
   });

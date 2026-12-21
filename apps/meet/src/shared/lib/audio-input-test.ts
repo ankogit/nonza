@@ -1,24 +1,40 @@
 import { ref, onUnmounted } from "vue";
-import { getDefaultAudioConstraints } from "./audio-constraints";
+import {
+  acquireMicrophoneStream,
+  getLiveLocalMicTrack,
+  holdLocalMicCapture,
+  isLocalMicCaptureActive,
+  releaseLocalMicCapture,
+} from "./audio-constraints";
 
 export function useAudioInputTest() {
   const isTesting = ref(false);
-  const audioLevel = ref(0); // 0-100
+  const audioLevel = ref(0);
   const streamRef = ref<MediaStream | null>(null);
   const audioContextRef = ref<AudioContext | null>(null);
   const analyserRef = ref<AnalyserNode | null>(null);
   const animationFrameRef = ref<number | null>(null);
+  let captureHeld = false;
 
   const startTest = async (deviceId?: string) => {
     if (isTesting.value) return;
 
     try {
-      const constraints: MediaStreamConstraints = {
-        audio: getDefaultAudioConstraints(deviceId),
-      };
-
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      const liveTrack = getLiveLocalMicTrack();
+      let stream: MediaStream;
+      if (liveTrack) {
+        stream = new MediaStream([liveTrack.clone()]);
+      } else if (isLocalMicCaptureActive()) {
+        throw new DOMException(
+          "Microphone is already captured by the call",
+          "NotReadableError",
+        );
+      } else {
+        stream = await acquireMicrophoneStream(deviceId);
+      }
       streamRef.value = stream;
+      holdLocalMicCapture();
+      captureHeld = true;
 
       const audioContext = new AudioContext();
       const analyser = audioContext.createAnalyser();
@@ -39,20 +55,15 @@ export function useAudioInputTest() {
       const updateLevel = () => {
         if (!analyserRef.value || !isTesting.value) return;
 
-        // Используем getByteTimeDomainData для более точного отображения уровня входного сигнала
         analyserRef.value.getByteTimeDomainData(dataArray);
-        
-        // Вычисляем RMS (Root Mean Square) для более точного определения уровня
+
         let sum = 0;
         for (let i = 0; i < dataArray.length; i++) {
           const normalized = (dataArray[i] - 128) / 128;
           sum += normalized * normalized;
         }
         const rms = Math.sqrt(sum / dataArray.length);
-        
-        // Конвертируем RMS в проценты (0-100)
-        // RMS обычно в диапазоне 0-1, умножаем на 100 и ограничиваем
-        audioLevel.value = Math.min(100, Math.round(rms * 100 * 2)); // *2 для более чувствительной шкалы
+        audioLevel.value = Math.min(100, Math.round(rms * 100 * 2));
 
         if (isTesting.value) {
           animationFrameRef.value = requestAnimationFrame(updateLevel);
@@ -77,6 +88,11 @@ export function useAudioInputTest() {
     if (streamRef.value) {
       streamRef.value.getTracks().forEach((track) => track.stop());
       streamRef.value = null;
+    }
+
+    if (captureHeld) {
+      releaseLocalMicCapture();
+      captureHeld = false;
     }
 
     if (audioContextRef.value && audioContextRef.value.state !== "closed") {

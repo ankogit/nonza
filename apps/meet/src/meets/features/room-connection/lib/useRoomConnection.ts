@@ -23,6 +23,8 @@ import {
   getAuthState,
   DEFAULT_PARTICIPANT_COLOR,
   getStoredDefaultVideoQuality,
+  getStoredAudioInputDevice,
+  getLiveKitAudioCaptureOptions,
   setRoomShortCode,
 } from "@shared/lib";
 import type { RoomTokenResponse } from "@shared/entities";
@@ -243,6 +245,9 @@ export function useRoomConnection(roomApi: RoomApi): UseRoomConnectionReturn {
       const roomOptions: RoomOptions = {
         adaptiveStream: false,
         dynacast: true,
+        audioCaptureDefaults: getLiveKitAudioCaptureOptions(
+          getStoredAudioInputDevice(),
+        ),
         videoCaptureDefaults: { resolution: captureResolution },
         publishDefaults: {
           simulcast: simulcastLayers.length > 0,

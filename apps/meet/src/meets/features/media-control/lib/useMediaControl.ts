@@ -1,5 +1,13 @@
-import { ref, computed, watch, nextTick, type ComputedRef } from "vue";
+import {
+  ref,
+  computed,
+  watch,
+  nextTick,
+  onScopeDispose,
+  type ComputedRef,
+} from "vue";
 import type {
+  AudioCaptureOptions,
   LocalParticipant,
   LocalTrackPublication,
   Room,
@@ -8,7 +16,11 @@ import { Track, ParticipantEvent, ConnectionState } from "livekit-client";
 import {
   getStoredAudioInputDevice,
   getStoredVideoInputDevice,
-  getDefaultAudioConstraints,
+  getLiveKitAudioCaptureOptions,
+  acquireMicrophoneStream,
+  holdLocalMicCapture,
+  releaseLocalMicCapture,
+  setLiveLocalMicTrack,
   playNotificationSound,
   showToast,
   getVideoConstraintsForQuality,
@@ -49,7 +61,9 @@ export function useMediaControl(
     const cameraPub = videoPubs.find(
       (pub) => pub.source === Track.Source.Camera,
     );
-    const audioPub = Array.from(p.audioTrackPublications.values())[0];
+    const audioPub =
+      p.getTrackPublication(Track.Source.Microphone) ??
+      Array.from(p.audioTrackPublications.values())[0];
     const screenPub = Array.from(p.trackPublications.values()).find(
       (pub) => pub.source === Track.Source.ScreenShare,
     );
@@ -71,12 +85,20 @@ export function useMediaControl(
       }
       updateState();
       if (!p) return;
-      const onTrackChange = () => nextTick(updateState);
+      const onTrackChange = () =>
+        nextTick(() => {
+          updateState();
+          syncMicCaptureHold();
+        });
       p.on(ParticipantEvent.LocalTrackPublished, onTrackChange);
       p.on(ParticipantEvent.LocalTrackUnpublished, onTrackChange);
+      p.on(ParticipantEvent.TrackMuted, onTrackChange);
+      p.on(ParticipantEvent.TrackUnmuted, onTrackChange);
       cleanup = () => {
         p.off(ParticipantEvent.LocalTrackPublished, onTrackChange);
         p.off(ParticipantEvent.LocalTrackUnpublished, onTrackChange);
+        p.off(ParticipantEvent.TrackMuted, onTrackChange);
+        p.off(ParticipantEvent.TrackUnmuted, onTrackChange);
       };
     },
     { immediate: true },
@@ -162,67 +184,121 @@ export function useMediaControl(
     }
   };
 
-  const toggleAudio = async (): Promise<void> => {
+  let audioQueue: Promise<void> = Promise.resolve();
+  let micCaptureHeld = false;
+
+  const enqueueAudio = (task: () => Promise<void>): Promise<void> => {
+    const run = audioQueue.then(task, task);
+    audioQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+
+  const captureOptions = (deviceId?: string | null): AudioCaptureOptions =>
+    getLiveKitAudioCaptureOptions(deviceId ?? getStoredAudioInputDevice());
+
+  const syncMicCaptureHold = () => {
+    const pub = participant.value?.getTrackPublication(Track.Source.Microphone);
+    const live = Boolean(
+      pub?.track && pub.track.mediaStreamTrack?.readyState === "live",
+    );
+    if (live && !micCaptureHeld) {
+      holdLocalMicCapture();
+      micCaptureHeld = true;
+    } else if (!live && micCaptureHeld) {
+      releaseLocalMicCapture();
+      micCaptureHeld = false;
+    }
+    setLiveLocalMicTrack(
+      live ? (pub?.track?.mediaStreamTrack ?? null) : null,
+    );
+  };
+
+  const publishMicTrack = async (
+    p: LocalParticipant,
+    deviceId?: string | null,
+  ): Promise<void> => {
+    try {
+      await p.setMicrophoneEnabled(true, captureOptions(deviceId));
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "NotAllowedError") {
+        throw err;
+      }
+      const stream = await acquireMicrophoneStream(deviceId);
+      const audioTrack = stream.getAudioTracks()[0];
+      for (const track of stream.getTracks()) {
+        if (track !== audioTrack) track.stop();
+      }
+      if (!audioTrack) {
+        stream.getTracks().forEach((track) => track.stop());
+        throw err;
+      }
+      await p.publishTrack(audioTrack, {
+        source: Track.Source.Microphone,
+      });
+    }
+    syncMicCaptureHold();
+  };
+
+  const applyAudioEnabled = async (
+    enabled: boolean,
+    opts?: { silent?: boolean },
+  ): Promise<void> => {
     if (!participant.value || !isRoomReady(room.value)) return;
     const r = room.value;
+    const p = participant.value;
+    const silent = opts?.silent === true;
 
     try {
-      const audioTrack = participant.value.audioTrackPublications.values()
-        .next().value as LocalTrackPublication | undefined;
-
-      if (audioTrack?.track) {
-        if (state.value.isAudioEnabled) {
-          await audioTrack.track.stop();
-          await participant.value.unpublishTrack(audioTrack.track);
-        } else {
-          const storedDeviceId = getStoredAudioInputDevice();
-          const constraints: MediaStreamConstraints = {
-            audio: getDefaultAudioConstraints(storedDeviceId ?? undefined),
-          };
-          const track = await navigator.mediaDevices.getUserMedia(constraints);
-          const audioTracks = track.getAudioTracks();
-          if (audioTracks.length > 0) {
-            await participant.value.publishTrack(audioTracks[0], {
-              source: Track.Source.Microphone,
-            });
-          }
+      if (enabled) {
+        const pub = p.getTrackPublication(Track.Source.Microphone);
+        if (pub?.track && pub.isMuted) {
+          await pub.unmute();
+        } else if (!pub?.track) {
+          await publishMicTrack(p);
         }
-        nextTick(() => {
-          updateState();
-          playNotificationSound(state.value.isAudioEnabled ? "mic_on" : "mic_off").catch(() => {});
-          showToast(state.value.isAudioEnabled ? "Микрофон включён" : "Микрофон выключен");
-        });
       } else {
-        const storedDeviceId = getStoredAudioInputDevice();
-        const constraints: MediaStreamConstraints = {
-          audio: getDefaultAudioConstraints(storedDeviceId ?? undefined),
-        };
-        const track = await navigator.mediaDevices.getUserMedia(constraints);
-        const audioTracks = track.getAudioTracks();
-        if (audioTracks.length > 0) {
-          await participant.value.publishTrack(audioTracks[0], {
-            source: Track.Source.Microphone,
-          });
-          nextTick(() => {
-            updateState();
-            playNotificationSound(state.value.isAudioEnabled ? "mic_on" : "mic_off").catch(() => {});
-            showToast(state.value.isAudioEnabled ? "Микрофон включён" : "Микрофон выключен");
-          });
-        }
+        await p.setMicrophoneEnabled(false);
       }
+      syncMicCaptureHold();
+      nextTick(() => {
+        updateState();
+        if (silent) return;
+        playNotificationSound(
+          state.value.isAudioEnabled ? "mic_on" : "mic_off",
+        ).catch(() => {});
+        showToast(
+          state.value.isAudioEnabled ? "Микрофон включён" : "Микрофон выключен",
+        );
+      });
     } catch (err) {
+      syncMicCaptureHold();
       if (r?.state !== ConnectionState.Connected) return;
       const isNotAllowed =
         err instanceof DOMException && err.name === "NotAllowedError";
       if (isNotAllowed) {
         console.warn(
-          "toggleAudio: microphone access denied or no user gesture (e.g. global shortcut without focus). Focus the app window and try again, or allow microphone in System Settings.",
+          "setAudioEnabled: microphone access denied or no user gesture (e.g. global shortcut without focus). Focus the app window and try again, or allow microphone in System Settings.",
         );
       } else {
-        console.error("toggleAudio failed:", err);
+        console.error("setAudioEnabled failed:", err);
+        showToast("Не удалось включить микрофон");
       }
     }
   };
+
+  const setAudioEnabled = (
+    enabled: boolean,
+    opts?: { silent?: boolean },
+  ): Promise<void> => enqueueAudio(() => applyAudioEnabled(enabled, opts));
+
+  const toggleAudio = (): Promise<void> =>
+    enqueueAudio(async () => {
+      updateState();
+      await applyAudioEnabled(!state.value.isAudioEnabled);
+    });
 
   const toggleScreenShare = async (): Promise<void> => {
     if (!participant.value || !isRoomReady(room.value)) return;
@@ -251,6 +327,9 @@ export function useMediaControl(
             audio: true,
           });
           const videoTracks = stream.getVideoTracks();
+          for (const audio of stream.getAudioTracks()) {
+            audio.stop();
+          }
           if (videoTracks.length > 0) {
             await participant.value.publishTrack(videoTracks[0], {
               source: Track.Source.ScreenShare,
@@ -271,58 +350,61 @@ export function useMediaControl(
     }
   };
 
-  /**
-   * Переключает устройство ввода для активного микрофона
-   * Если микрофон не активен, ничего не делает
-   */
   const switchAudioInputDevice = async (): Promise<void> => {
-    if (!participant.value || !state.value.isAudioEnabled) {
-      return;
-    }
+    await enqueueAudio(async () => {
+      if (!participant.value) {
+        return;
+      }
 
-    const audioTrack = participant.value.audioTrackPublications.values().next()
-      .value as LocalTrackPublication | undefined;
-
-    if (!audioTrack?.track) {
-      return;
-    }
-
-    try {
-      await audioTrack.track.stop();
-      await participant.value.unpublishTrack(audioTrack.track);
-
+      const p = participant.value;
+      const r = room.value;
+      const pub = p.getTrackPublication(Track.Source.Microphone);
+      if (!pub?.track) {
+        return;
+      }
       const storedDeviceId = getStoredAudioInputDevice();
-      const constraints: MediaStreamConstraints = {
-        audio: getDefaultAudioConstraints(storedDeviceId ?? undefined),
-      };
 
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      const audioTracks = stream.getAudioTracks();
-
-      if (audioTracks.length > 0) {
-        await participant.value.publishTrack(audioTracks[0], {
-          source: Track.Source.Microphone,
-        });
-        nextTick(updateState);
-      }
-    } catch (error) {
-      console.error("Failed to switch audio input device:", error);
       try {
-        const constraints: MediaStreamConstraints = {
-          audio: getDefaultAudioConstraints(),
-        };
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
-        const audioTracks = stream.getAudioTracks();
-        if (audioTracks.length > 0) {
-          await participant.value.publishTrack(audioTracks[0], {
-            source: Track.Source.Microphone,
-          });
-          nextTick(updateState);
+        if (r) {
+          await r.switchActiveDevice(
+            "audioinput",
+            storedDeviceId || "default",
+            false,
+          );
+        } else {
+          const pub = p.getTrackPublication(Track.Source.Microphone);
+          if (pub?.track) {
+            await pub.track.stop();
+            await p.unpublishTrack(pub.track);
+          }
+          await publishMicTrack(p, storedDeviceId);
         }
-      } catch (recoveryError) {
-        console.error("Failed to recover audio:", recoveryError);
+        syncMicCaptureHold();
+        nextTick(updateState);
+      } catch (error) {
+        console.error("Failed to switch audio input device:", error);
+        try {
+          const pub = p.getTrackPublication(Track.Source.Microphone);
+          if (pub?.track) {
+            try {
+              await pub.track.stop();
+            } catch {
+              /* already stopped */
+            }
+            try {
+              await p.unpublishTrack(pub.track);
+            } catch {
+              /* already unpublished */
+            }
+          }
+          await publishMicTrack(p, null);
+          nextTick(updateState);
+        } catch (recoveryError) {
+          syncMicCaptureHold();
+          console.error("Failed to recover audio:", recoveryError);
+        }
       }
-    }
+    });
   };
 
   const switchVideoInputDevice = async (): Promise<void> => {
@@ -361,10 +443,24 @@ export function useMediaControl(
     }
   };
 
+  onScopeDispose(() => {
+    if (cleanup) cleanup();
+    if (micCaptureHeld) {
+      releaseLocalMicCapture();
+      micCaptureHeld = false;
+    }
+    setLiveLocalMicTrack(null);
+  });
+
+  watch(participant, () => {
+    syncMicCaptureHold();
+  });
+
   return {
     state: computed(() => state.value),
     toggleVideo,
     toggleAudio,
+    setAudioEnabled,
     toggleScreenShare,
     switchAudioInputDevice,
     switchVideoInputDevice,

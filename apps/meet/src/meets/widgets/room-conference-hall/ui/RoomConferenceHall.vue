@@ -945,6 +945,7 @@ import {
   resetFullscreenPipGateLog,
   logFullscreenPip,
   toggleOutputMuted,
+  getPushToTalkMode,
   readTableChatOpenForRoom,
   writeTableChatOpenForRoom,
   readTableDiceOpenForRoom,
@@ -1001,8 +1002,16 @@ const enabledConferenceCallWidgets = computed<CallWidgetId[]>(() => {
   return ids;
 });
 
+async function applyStoredDevices(): Promise<void> {
+  await switchAudioInputDevice();
+  if (mediaState.value.isVideoEnabled) {
+    await switchVideoInputDevice();
+  }
+}
+
 defineExpose({
   openCallSettings: handleSettings,
+  applyStoredDevices,
 });
 
 const { state: e2eeState } = useE2EE(() => props.livekitRoom);
@@ -1543,6 +1552,7 @@ const {
   state: mediaState,
   toggleVideo,
   toggleAudio,
+  setAudioEnabled,
   toggleScreenShare,
   switchAudioInputDevice,
   switchVideoInputDevice,
@@ -1565,6 +1575,14 @@ const handleToggleAudio = () => {
   toggleAudio();
 };
 
+const handleSetAudioEnabled = (
+  enabled: boolean,
+  opts?: { silent?: boolean },
+) => {
+  if (enabled && !canSpeak.value) return;
+  return setAudioEnabled(enabled, opts);
+};
+
 const handleDisconnect = () => emit("disconnect");
 
 useMeetingHotkeys({
@@ -1577,6 +1595,7 @@ useMeetingHotkeys({
       toggleScreenShare();
   },
   leaveRoom: handleDisconnect,
+  setAudioEnabled: handleSetAudioEnabled,
   enabled: () => !!props.livekitRoom,
 });
 useTauriGlobalShortcuts({
@@ -1585,6 +1604,7 @@ useTauriGlobalShortcuts({
   toggleScreenShare,
   leaveRoom: handleDisconnect,
   toggleOutputMute: toggleOutputMuted,
+  setAudioEnabled: handleSetAudioEnabled,
   enabled: () => !!props.livekitRoom,
 });
 
@@ -1600,7 +1620,11 @@ watch(
     initialMediaStateApplied.value = true;
     const stored = getStoredMediaState(shortCode);
     nextTick(() => {
-      if (stored.micEnabled && !mediaState.value.isAudioEnabled) {
+      if (
+        stored.micEnabled &&
+        !mediaState.value.isAudioEnabled &&
+        !getPushToTalkMode()
+      ) {
         handleToggleAudio();
       }
       if (stored.videoEnabled && !mediaState.value.isVideoEnabled) {
@@ -1819,7 +1843,7 @@ async function handleSaveSettings() {
       await (audioSettingsRef.value as any).saveSettings();
     }
 
-    if (audioSettingsChanged && mediaState.value.isAudioEnabled) {
+    if (audioSettingsChanged) {
       try {
         await switchAudioInputDevice();
       } catch (error) {

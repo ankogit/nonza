@@ -64,7 +64,6 @@ export function useRemoteAudioVolume(options: UseRemoteAudioVolumeOptions) {
       audioEl.srcObject = dest.stream;
       audioEl.volume = 1;
       applyStoredOutputDevice(audioEl);
-      audioEl.load();
       audioEl.play().catch(() => {});
       return ctx.state === "running";
     } catch (err) {
@@ -111,7 +110,6 @@ export function useRemoteAudioVolume(options: UseRemoteAudioVolumeOptions) {
     const el = audioElement.value;
     if (el) {
       try {
-        if (el.srcObject) el.srcObject = null;
         (t as { attach(el: HTMLMediaElement): HTMLMediaElement }).attach(el);
         t.setVolume(effectiveVol);
         applyStoredOutputDevice(el);

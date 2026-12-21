@@ -18,10 +18,10 @@ pub fn start(app: AppHandle, active: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         log::info!("[mouse-listener] macos thread started");
 
-        // We only need to catch presses for side buttons.
-        // NOTE: TapDisabledByTimeout/TapDisabledByUserInput have huge numeric values
-        // and core-graphics panics when building the event mask for them.
-        let events_of_interest = vec![CGEventType::OtherMouseDown];
+        let events_of_interest = vec![
+            CGEventType::OtherMouseDown,
+            CGEventType::OtherMouseUp,
+        ];
 
         log::info!(
             "[mouse-listener] macos installing CGEventTap events_of_interest={:?}",
@@ -66,7 +66,9 @@ pub fn start(app: AppHandle, active: Arc<AtomicBool>) {
                     move |_proxy, event_type, event| {
                         let n = debug_for_cb.fetch_add(1, Ordering::Relaxed);
 
-                        if !matches!(event_type, CGEventType::OtherMouseDown) {
+                        let is_down = matches!(event_type, CGEventType::OtherMouseDown);
+                        let is_up = matches!(event_type, CGEventType::OtherMouseUp);
+                        if !is_down && !is_up {
                             return CallbackResult::Keep;
                         }
 
@@ -115,31 +117,53 @@ pub fn start(app: AppHandle, active: Arc<AtomicBool>) {
                             .lock()
                             .map(|g| g.clone())
                             .unwrap_or_default();
+                        let ptt = bindings
+                            .ptt_mouse
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
 
-                        let action = if audio == mouse_shortcut {
-                            Some("audio")
-                        } else if video == mouse_shortcut {
-                            Some("video")
-                        } else if sound == mouse_shortcut {
-                            Some("sound")
-                        } else if leave == mouse_shortcut {
-                            Some("leave")
-                        } else {
-                            None
-                        };
-
-                        if let Some(action) = action {
+                        if !ptt.is_empty() && ptt == mouse_shortcut {
+                            let state = if is_down { "pressed" } else { "released" };
                             log::info!(
-                                "[mouse-listener] sidebutton={}; action={}",
+                                "[mouse-listener] sidebutton={}; action=ptt state={}",
                                 mouse_shortcut,
-                                action
+                                state
                             );
-
                             let payload = MeetingShortcutPayload {
-                                shortcut: action.to_string(),
+                                shortcut: "ptt".to_string(),
+                                state: Some(state.to_string()),
                             };
                             if let Err(e) = app_handle.emit("meeting-shortcut", &payload) {
                                 log::warn!("[mouse-listener] emit failed: {}", e);
+                            }
+                        } else if is_down {
+                            let action = if audio == mouse_shortcut {
+                                Some("audio")
+                            } else if video == mouse_shortcut {
+                                Some("video")
+                            } else if sound == mouse_shortcut {
+                                Some("sound")
+                            } else if leave == mouse_shortcut {
+                                Some("leave")
+                            } else {
+                                None
+                            };
+
+                            if let Some(action) = action {
+                                log::info!(
+                                    "[mouse-listener] sidebutton={}; action={}",
+                                    mouse_shortcut,
+                                    action
+                                );
+
+                                let payload = MeetingShortcutPayload {
+                                    shortcut: action.to_string(),
+                                    state: None,
+                                };
+                                if let Err(e) = app_handle.emit("meeting-shortcut", &payload) {
+                                    log::warn!("[mouse-listener] emit failed: {}", e);
+                                }
                             }
                         }
 

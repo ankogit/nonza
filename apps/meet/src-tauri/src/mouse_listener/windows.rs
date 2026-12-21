@@ -11,7 +11,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW,
     TranslateMessage, UnhookWindowsHookEx, HHOOK, MSG, MSLLHOOKSTRUCT,
-    WH_MOUSE_LL, WM_XBUTTONDOWN,
+    WH_MOUSE_LL, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 use crate::{MeetingShortcutPayload, ShortcutBindings};
@@ -28,7 +28,9 @@ unsafe extern "system" fn hook_proc(
         return CallNextHookEx(HOOK_HANDLE, code, wparam, lparam);
     }
 
-    if wparam != WM_XBUTTONDOWN as WPARAM {
+    let is_down = wparam == WM_XBUTTONDOWN as WPARAM;
+    let is_up = wparam == WM_XBUTTONUP as WPARAM;
+    if !is_down && !is_up {
         return CallNextHookEx(HOOK_HANDLE, code, wparam, lparam);
     }
 
@@ -67,31 +69,52 @@ unsafe extern "system" fn hook_proc(
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
+        let ptt = bindings
+            .ptt_mouse
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
 
-        let action = if audio == mouse_shortcut {
-            Some("audio")
-        } else if video == mouse_shortcut {
-            Some("video")
-        } else if sound == mouse_shortcut {
-            Some("sound")
-        } else if leave == mouse_shortcut {
-            Some("leave")
-        } else {
-            None
-        };
-
-        if let Some(action) = action {
+        if !ptt.is_empty() && ptt == mouse_shortcut {
+            let state = if is_down { "pressed" } else { "released" };
             log::info!(
-                "[mouse-listener] windows xbutton={}; action={}",
+                "[mouse-listener] windows xbutton={}; action=ptt state={}",
                 xbutton,
-                action
+                state
             );
             let payload = MeetingShortcutPayload {
-                shortcut: action.to_string(),
+                shortcut: "ptt".to_string(),
+                state: Some(state.to_string()),
             };
-            match app.emit("meeting-shortcut", &payload) {
-                Ok(()) => {}
-                Err(e) => log::warn!("[mouse-listener] emit failed: {}", e),
+            if let Err(e) = app.emit("meeting-shortcut", &payload) {
+                log::warn!("[mouse-listener] emit failed: {}", e);
+            }
+        } else if is_down {
+            let action = if audio == mouse_shortcut {
+                Some("audio")
+            } else if video == mouse_shortcut {
+                Some("video")
+            } else if sound == mouse_shortcut {
+                Some("sound")
+            } else if leave == mouse_shortcut {
+                Some("leave")
+            } else {
+                None
+            };
+
+            if let Some(action) = action {
+                log::info!(
+                    "[mouse-listener] windows xbutton={}; action={}",
+                    xbutton,
+                    action
+                );
+                let payload = MeetingShortcutPayload {
+                    shortcut: action.to_string(),
+                    state: None,
+                };
+                if let Err(e) = app.emit("meeting-shortcut", &payload) {
+                    log::warn!("[mouse-listener] emit failed: {}", e);
+                }
             }
         }
     }
@@ -100,9 +123,6 @@ unsafe extern "system" fn hook_proc(
 }
 
 pub fn start(app: AppHandle, active: Arc<AtomicBool>) {
-    // WH_MOUSE_LL requires a message pump on the installing thread.
-    // Must not run on Tauri's main thread — otherwise setup never finishes
-    // and global keyboard shortcuts never get registered.
     std::thread::Builder::new()
         .name("nonza-mouse-hook".into())
         .spawn(move || {

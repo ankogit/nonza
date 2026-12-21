@@ -385,7 +385,11 @@
       </template>
     </CallMenu>
 
-    <Modal v-model="settingsOpen" title="Настройки">
+    <Modal
+      v-model="settingsOpen"
+      title="Настройки"
+      @close="handleSettingsClose"
+    >
       <div class="table-circle__settings">
         <AudioSettings ref="audioSettingsRef" />
       </div>
@@ -421,7 +425,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, provide, toRef } from "vue";
+import { ref, computed, watch, provide, toRef, nextTick } from "vue";
 import { RoomEvent } from "livekit-client";
 import type { Room as LiveKitRoom, RemoteParticipant, LocalParticipant } from "livekit-client";
 import type { Room as RoomEntity } from "@shared/entities";
@@ -455,6 +459,12 @@ import {
   writeSoundBarPanelOpenForRoom,
   useTauriGlobalShortcuts,
   toggleOutputMuted,
+  useMeetingHotkeys,
+  getStoredMediaState,
+  setStoredMediaState,
+  getPushToTalkMode,
+  getStoredAudioInputDevice,
+  getStoredVideoInputDevice,
 } from "@shared/lib";
 
 import type { RoomApi } from "@shared/entities";
@@ -856,10 +866,15 @@ function handleReplicaSubmit(payload: {
   if (sendReplica(payload.text)) payload.accept();
 }
 
-const { state: mediaState, toggleVideo, toggleAudio, toggleScreenShare } = useMediaControl(
-  localParticipant,
-  computed(() => props.livekitRoom),
-);
+const {
+  state: mediaState,
+  toggleVideo,
+  toggleAudio,
+  setAudioEnabled,
+  toggleScreenShare,
+  switchAudioInputDevice,
+  switchVideoInputDevice,
+} = useMediaControl(localParticipant, computed(() => props.livekitRoom));
 
 const highlightedIdentity = ref<string | null>(null);
 function highlight(identity: string | null) {
@@ -935,9 +950,59 @@ const leaderParticipantName = computed(() => {
   return isLocal(p) ? props.participantName : (props.getDisplayName?.(p) ?? p.name ?? p.identity);
 });
 
+type AudioSettingsExpose = {
+  saveSettings: () => Promise<void>;
+  getSettings: () => {
+    inputDevice: string;
+    outputDevice: string;
+    videoDevice: string;
+  };
+};
+
 function handleSettings() {
   settingsOpen.value = true;
 }
+
+async function applyStoredDevices(): Promise<void> {
+  await switchAudioInputDevice();
+  if (mediaState.value.isVideoEnabled) {
+    await switchVideoInputDevice();
+  }
+}
+
+async function handleSettingsClose(): Promise<void> {
+  const settings = audioSettingsRef.value as AudioSettingsExpose | null;
+  if (!settings) return;
+
+  const current = settings.getSettings();
+  const savedInput = getStoredAudioInputDevice() || "";
+  const savedVideo = getStoredVideoInputDevice() || "";
+  const audioChanged = current.inputDevice !== savedInput;
+  const videoChanged = (current.videoDevice ?? "") !== (savedVideo ?? "");
+
+  await settings.saveSettings();
+
+  if (audioChanged) {
+    try {
+      await switchAudioInputDevice();
+    } catch (error) {
+      console.error("Failed to switch audio device:", error);
+    }
+  }
+
+  if (videoChanged && mediaState.value.isVideoEnabled) {
+    try {
+      await switchVideoInputDevice();
+    } catch (error) {
+      console.error("Failed to switch video device:", error);
+    }
+  }
+}
+
+defineExpose({
+  openCallSettings: handleSettings,
+  applyStoredDevices,
+});
 
 const activeCallWidgetIds = computed<CallWidgetId[]>(() => {
   const ids: CallWidgetId[] = [];
@@ -982,12 +1047,64 @@ function activateCallWidgetFromMenu(id: CallWidgetId): void {
 
 const handleDisconnect = () => emit("disconnect");
 
+const initialMediaStateApplied = ref(false);
+watch(
+  [() => props.livekitRoom, () => props.room?.short_code],
+  ([room, shortCode]) => {
+    if (!room || !shortCode) {
+      initialMediaStateApplied.value = false;
+      return;
+    }
+    if (initialMediaStateApplied.value) return;
+    initialMediaStateApplied.value = true;
+    const stored = getStoredMediaState(shortCode);
+    nextTick(() => {
+      if (
+        stored.micEnabled &&
+        !mediaState.value.isAudioEnabled &&
+        !getPushToTalkMode()
+      ) {
+        void setAudioEnabled(true, { silent: true });
+      }
+      if (stored.videoEnabled && !mediaState.value.isVideoEnabled) {
+        void toggleVideo();
+      }
+    });
+  },
+  { immediate: true },
+);
+
+watch(
+  [
+    () => mediaState.value.isAudioEnabled,
+    () => mediaState.value.isVideoEnabled,
+  ],
+  () => {
+    const code = props.room?.short_code;
+    if (code) {
+      setStoredMediaState(code, {
+        micEnabled: mediaState.value.isAudioEnabled,
+        videoEnabled: mediaState.value.isVideoEnabled,
+      });
+    }
+  },
+);
+
+useMeetingHotkeys({
+  toggleAudio,
+  toggleVideo,
+  toggleScreenShare: props.previewMode ? undefined : toggleScreenShare,
+  leaveRoom: handleDisconnect,
+  setAudioEnabled,
+  enabled: () => !!props.livekitRoom,
+});
 useTauriGlobalShortcuts({
   toggleAudio,
   toggleVideo,
   toggleScreenShare: props.previewMode ? undefined : toggleScreenShare,
   leaveRoom: handleDisconnect,
   toggleOutputMute: toggleOutputMuted,
+  setAudioEnabled,
   enabled: () => !!props.livekitRoom,
 });
 </script>

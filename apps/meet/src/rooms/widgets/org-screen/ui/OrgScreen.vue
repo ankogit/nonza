@@ -752,6 +752,35 @@
               </Switch>
             </div>
           </div>
+          <div class="settings-section">
+            <h3 class="settings-section-title">Рация</h3>
+            <div class="settings-item settings-item--row">
+              <Switch
+                :model-value="callSettingsPttMode"
+                @update:model-value="callSettingsPttMode = $event"
+              >
+                <span>Режим рации (удержание — говорю)</span>
+              </Switch>
+            </div>
+            <div
+              v-if="callSettingsPttMode"
+              class="settings-item settings-item--row settings-hotkeys"
+            >
+              <span class="settings-hotkeys__label">Клавиша рации</span>
+              <button
+                type="button"
+                class="settings-hotkeys__key settings-hotkeys__key--editable"
+                @click="recordingShortcut = 'ptt'"
+              >
+                <template v-if="recordingShortcut === 'ptt'">
+                  Нажмите и удерживайте…
+                </template>
+                <template v-else>
+                  {{ shortcutToDisplay(callSettingsPttShortcut) }}
+                </template>
+              </button>
+            </div>
+          </div>
           <div v-if="isTauriDesktop()" class="settings-section">
             <h3 class="settings-section-title">Горячие клавиши</h3>
             <div class="settings-item settings-item--row settings-hotkeys">
@@ -1074,6 +1103,8 @@ import {
   storeShortcuts,
   shortcutToDisplay,
   getKeyboardShortcutsOrDefaults,
+  getPushToTalkMode,
+  setPushToTalkMode,
   keyEventToShortcut,
   isModifierOnlyKey,
   mouseEventToShortcut,
@@ -1327,10 +1358,13 @@ const callSettingsAudioShortcut = ref("");
 const callSettingsVideoShortcut = ref("");
 const callSettingsSoundShortcut = ref("");
 const callSettingsLeaveShortcut = ref("");
+const callSettingsPttShortcut = ref("");
+const callSettingsPttMode = ref(false);
+const initialCallSettingsPttMode = ref(false);
 const initialCallSettingsShortcuts = ref<ShortcutBindings | null>(null);
-const recordingShortcut = ref<"audio" | "video" | "sound" | "leave" | null>(
-  null,
-);
+const recordingShortcut = ref<
+  "audio" | "video" | "sound" | "leave" | "ptt" | null
+>(null);
 
 watch(recordingShortcut, (key) => {
   if (!key) return;
@@ -1343,6 +1377,7 @@ watch(recordingShortcut, (key) => {
     if (key === "audio") callSettingsAudioShortcut.value = s;
     else if (key === "video") callSettingsVideoShortcut.value = s;
     else if (key === "sound") callSettingsSoundShortcut.value = s;
+    else if (key === "ptt") callSettingsPttShortcut.value = s;
     else callSettingsLeaveShortcut.value = s;
     recordingShortcut.value = null;
     cleanup();
@@ -1356,6 +1391,7 @@ watch(recordingShortcut, (key) => {
     if (key === "audio") callSettingsAudioShortcut.value = s;
     else if (key === "video") callSettingsVideoShortcut.value = s;
     else if (key === "sound") callSettingsSoundShortcut.value = s;
+    else if (key === "ptt") callSettingsPttShortcut.value = s;
     else callSettingsLeaveShortcut.value = s;
     recordingShortcut.value = null;
     cleanup();
@@ -1368,6 +1404,7 @@ watch(recordingShortcut, (key) => {
     if (key === "audio") callSettingsAudioShortcut.value = s;
     else if (key === "video") callSettingsVideoShortcut.value = s;
     else if (key === "sound") callSettingsSoundShortcut.value = s;
+    else if (key === "ptt") callSettingsPttShortcut.value = s;
     else callSettingsLeaveShortcut.value = s;
     recordingShortcut.value = null;
     cleanup();
@@ -1657,15 +1694,23 @@ const hasUnsavedCallSettingsChanges = computed(() => {
   }
   const ttsChanged =
     callSettingsReplicaTts.value !== initialCallSettingsReplicaTts.value;
+  const pttModeChanged =
+    callSettingsPttMode.value !== initialCallSettingsPttMode.value;
   const prev = initialCallSettingsShortcuts.value;
   const shortcutsChanged =
-    isTauriDesktop() &&
     prev &&
     (callSettingsAudioShortcut.value !== prev.audio ||
       callSettingsVideoShortcut.value !== prev.video ||
       callSettingsSoundShortcut.value !== prev.sound ||
-      callSettingsLeaveShortcut.value !== prev.leave);
-  return nameChanged || audioChanged || ttsChanged || shortcutsChanged;
+      callSettingsLeaveShortcut.value !== prev.leave ||
+      callSettingsPttShortcut.value !== prev.ptt);
+  return (
+    nameChanged ||
+    audioChanged ||
+    ttsChanged ||
+    pttModeChanged ||
+    shortcutsChanged
+  );
 });
 
 const currentUserLetter = computed(() => {
@@ -1882,6 +1927,9 @@ function openCallSettings() {
   callSettingsVideoShortcut.value = stored.video;
   callSettingsSoundShortcut.value = stored.sound;
   callSettingsLeaveShortcut.value = stored.leave;
+  callSettingsPttShortcut.value = stored.ptt;
+  callSettingsPttMode.value = getPushToTalkMode();
+  initialCallSettingsPttMode.value = callSettingsPttMode.value;
   initialCallSettingsShortcuts.value = { ...stored };
   recordingShortcut.value = null;
   nextTick(() => {
@@ -1905,20 +1953,23 @@ async function handleSaveCallSettings() {
     callSettingsAudioRef.value as { saveSettings?: () => Promise<void> }
   )?.saveSettings;
   if (save) await save();
+  await nonzaWidgetRef.value?.applyStoredDevices?.();
   setReplicaTtsEnabled(callSettingsReplicaTts.value);
   initialCallSettingsReplicaTts.value = callSettingsReplicaTts.value;
+  setPushToTalkMode(callSettingsPttMode.value);
+  initialCallSettingsPttMode.value = callSettingsPttMode.value;
   const newShortcuts: ShortcutBindings = {
     audio: callSettingsAudioShortcut.value,
     video: callSettingsVideoShortcut.value,
     sound: callSettingsSoundShortcut.value,
     leave: callSettingsLeaveShortcut.value,
+    ptt: callSettingsPttShortcut.value,
   };
   if (hasShortcutsChanged(newShortcuts)) {
     storeShortcuts(newShortcuts);
     const keyboardShortcuts = getKeyboardShortcutsOrDefaults(newShortcuts);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      // Для Rust важно хранить и mouse-биндинги тоже, чтобы event-tap мог их матчить.
       await invoke("set_shortcut_bindings", newShortcuts);
       await invoke("update_app_menu", {
         logoutVisible: !!getAuthState(),
@@ -1945,7 +1996,8 @@ function hasShortcutsChanged(next: ShortcutBindings): boolean {
     next.audio !== prev.audio ||
     next.video !== prev.video ||
     next.sound !== prev.sound ||
-    next.leave !== prev.leave
+    next.leave !== prev.leave ||
+    next.ptt !== prev.ptt
   );
 }
 
@@ -1955,11 +2007,13 @@ function handleCancelCallSettings() {
       initialCallSettingsParticipantName.value;
   }
   callSettingsReplicaTts.value = initialCallSettingsReplicaTts.value;
+  callSettingsPttMode.value = initialCallSettingsPttMode.value;
   if (initialCallSettingsShortcuts.value) {
     callSettingsAudioShortcut.value = initialCallSettingsShortcuts.value.audio;
     callSettingsVideoShortcut.value = initialCallSettingsShortcuts.value.video;
     callSettingsSoundShortcut.value = initialCallSettingsShortcuts.value.sound;
     callSettingsLeaveShortcut.value = initialCallSettingsShortcuts.value.leave;
+    callSettingsPttShortcut.value = initialCallSettingsShortcuts.value.ptt;
   }
   recordingShortcut.value = null;
   (

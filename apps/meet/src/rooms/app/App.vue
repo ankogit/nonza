@@ -692,6 +692,7 @@ function syncAppMenu() {
           video: shortcuts.video,
           leave: shortcuts.leave,
           sound: shortcuts.sound,
+          ptt: shortcuts.ptt,
         }),
         invoke("update_app_menu", {
           logoutVisible: isAuthenticated(),

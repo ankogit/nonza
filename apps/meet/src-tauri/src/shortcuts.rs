@@ -12,58 +12,63 @@ pub const SHORTCUT_VIDEO: &str = "CommandOrControl+Shift+V";
 pub const SHORTCUT_SCREEN: &str = "CommandOrControl+Shift+S";
 pub const SHORTCUT_LEAVE: &str = "CommandOrControl+Shift+H";
 pub const SHORTCUT_SOUND: &str = "CommandOrControl+Shift+O";
+pub const SHORTCUT_PTT: &str = "CommandOrControl+Shift+Space";
 
 pub struct ShortcutBindings {
-    // Keyboard bindings (global-shortcut + menu accelerators).
     pub audio_keyboard: Mutex<String>,
     pub video_keyboard: Mutex<String>,
     pub leave_keyboard: Mutex<String>,
     pub sound_keyboard: Mutex<String>,
+    pub ptt_keyboard: Mutex<String>,
 
-    // Mouse bindings (used by OS-level hooks).
     pub audio_mouse: Mutex<String>,
     pub video_mouse: Mutex<String>,
     pub leave_mouse: Mutex<String>,
     pub sound_mouse: Mutex<String>,
+    pub ptt_mouse: Mutex<String>,
 }
 
 #[derive(Clone, serde::Serialize)]
 pub struct MeetingShortcutPayload {
     pub shortcut: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
 }
 
 fn is_shortcut_non_empty(s: &str) -> bool {
     let t = s.trim();
-    !t.is_empty() && t.contains('+')
+    !t.is_empty() && !t.to_ascii_lowercase().starts_with("mouse")
 }
 
 fn normalize_keyboard_binding(s: &str, default: &str) -> String {
     let t = s.trim();
-    // global-shortcut expects keyboard-style accelerator strings like "CommandOrControl+Shift+M".
-    // Mouse values like "Mouse4" must be treated as invalid here.
-    if !t.is_empty() && t.contains('+') {
-        t.to_string()
-    } else {
+    if t.is_empty() || t.to_ascii_lowercase().starts_with("mouse") {
         default.to_string()
+    } else {
+        t.to_string()
     }
 }
 
 fn normalize_mouse_binding(s: &str) -> String {
     let t = s.trim();
     if t.to_ascii_lowercase().starts_with("mouse") {
-        // Keep original format written by frontend: "Mouse4"/"Mouse5"
         t.to_string()
     } else {
         "".to_string()
     }
 }
 
-fn emit_meeting_shortcut(app: &tauri::AppHandle, shortcut: &str) {
+fn emit_meeting_shortcut(app: &tauri::AppHandle, shortcut: &str, state: Option<&str>) {
     let payload = MeetingShortcutPayload {
         shortcut: shortcut.to_string(),
+        state: state.map(|s| s.to_string()),
     };
     match app.emit("meeting-shortcut", &payload) {
-        Ok(()) => log::info!("[global-shortcut] emitted meeting-shortcut={}", shortcut),
+        Ok(()) => log::info!(
+            "[global-shortcut] emitted meeting-shortcut={} state={:?}",
+            shortcut,
+            state
+        ),
         Err(e) => log::warn!("[global-shortcut] emit failed ({}): {}", shortcut, e),
     }
 }
@@ -74,6 +79,7 @@ fn register_global_shortcuts_with(
     video: &str,
     leave: &str,
     sound: &str,
+    ptt: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
@@ -86,7 +92,7 @@ fn register_global_shortcuts_with(
                 return;
             }
             log::info!("[global-shortcut] сработал: audio");
-            emit_meeting_shortcut(&handle, "audio");
+            emit_meeting_shortcut(&handle, "audio", None);
         }
     })?;
 
@@ -97,7 +103,7 @@ fn register_global_shortcuts_with(
                 return;
             }
             log::info!("[global-shortcut] сработал: video");
-            emit_meeting_shortcut(&handle, "video");
+            emit_meeting_shortcut(&handle, "video", None);
         }
     })?;
 
@@ -108,7 +114,7 @@ fn register_global_shortcuts_with(
                 return;
             }
             log::info!("[global-shortcut] сработал: screen");
-            emit_meeting_shortcut(&handle, "screen");
+            emit_meeting_shortcut(&handle, "screen", None);
         }
     })?;
 
@@ -119,7 +125,7 @@ fn register_global_shortcuts_with(
                 return;
             }
             log::info!("[global-shortcut] сработал: leave");
-            emit_meeting_shortcut(&handle, "leave");
+            emit_meeting_shortcut(&handle, "leave", None);
         }
     })?;
 
@@ -130,16 +136,31 @@ fn register_global_shortcuts_with(
                 return;
             }
             log::info!("[global-shortcut] сработал: sound");
-            emit_meeting_shortcut(&handle, "sound");
+            emit_meeting_shortcut(&handle, "sound", None);
         }
     })?;
 
+    if is_shortcut_non_empty(ptt) && ptt != audio && ptt != video && ptt != leave && ptt != sound {
+        gs.on_shortcut(ptt, {
+            let handle = handle.clone();
+            move |_app, _shortcut, event| {
+                let state = match event.state() {
+                    ShortcutState::Pressed => "pressed",
+                    ShortcutState::Released => "released",
+                };
+                log::info!("[global-shortcut] сработал: ptt ({})", state);
+                emit_meeting_shortcut(&handle, "ptt", Some(state));
+            }
+        })?;
+    }
+
     log::info!(
-        "[global-shortcut] новые шорткаты зарегистрированы: audio={}, video={}, leave={}, sound={}",
+        "[global-shortcut] новые шорткаты зарегистрированы: audio={}, video={}, leave={}, sound={}, ptt={}",
         audio,
         video,
         leave,
-        sound
+        sound,
+        ptt
     );
     Ok(())
 }
@@ -151,6 +172,7 @@ fn register_global_shortcuts(app: &tauri::AppHandle) -> Result<(), Box<dyn std::
         SHORTCUT_VIDEO,
         SHORTCUT_LEAVE,
         SHORTCUT_SOUND,
+        SHORTCUT_PTT,
     )
 }
 
@@ -160,11 +182,13 @@ pub fn manage_state_defaults(app: &tauri::AppHandle) {
         video_keyboard: Mutex::new(SHORTCUT_VIDEO.to_string()),
         leave_keyboard: Mutex::new(SHORTCUT_LEAVE.to_string()),
         sound_keyboard: Mutex::new(SHORTCUT_SOUND.to_string()),
+        ptt_keyboard: Mutex::new(SHORTCUT_PTT.to_string()),
 
         audio_mouse: Mutex::new("".to_string()),
         video_mouse: Mutex::new("".to_string()),
         leave_mouse: Mutex::new("".to_string()),
         sound_mouse: Mutex::new("".to_string()),
+        ptt_mouse: Mutex::new("".to_string()),
     });
 }
 
@@ -192,6 +216,11 @@ pub fn reregister_global_shortcuts(app: tauri::AppHandle) -> Result<(), String> 
         .lock()
         .map_err(|e| e.to_string())?
         .clone();
+    let mut ptt = bindings
+        .ptt_keyboard
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
 
     if !is_shortcut_non_empty(&audio) {
         audio = SHORTCUT_AUDIO.to_string();
@@ -205,13 +234,23 @@ pub fn reregister_global_shortcuts(app: tauri::AppHandle) -> Result<(), String> 
     if !is_shortcut_non_empty(&sound) {
         sound = SHORTCUT_SOUND.to_string();
     }
+    if !is_shortcut_non_empty(&ptt) {
+        ptt = SHORTCUT_PTT.to_string();
+    }
 
-    if let Err(e) = register_global_shortcuts_with(&app, &audio, &video, &leave, &sound) {
+    if let Err(e) = register_global_shortcuts_with(&app, &audio, &video, &leave, &sound, &ptt) {
         log::warn!(
             "[global-shortcut] reregister failed: {}, using defaults",
             e
         );
-        let _ = register_global_shortcuts_with(&app, SHORTCUT_AUDIO, SHORTCUT_VIDEO, SHORTCUT_LEAVE, SHORTCUT_SOUND);
+        let _ = register_global_shortcuts_with(
+            &app,
+            SHORTCUT_AUDIO,
+            SHORTCUT_VIDEO,
+            SHORTCUT_LEAVE,
+            SHORTCUT_SOUND,
+            SHORTCUT_PTT,
+        );
         return Err(e.to_string());
     }
     Ok(())
@@ -224,18 +263,19 @@ pub fn set_shortcut_bindings(
     video: String,
     leave: String,
     sound: String,
+    ptt: String,
 ) -> Result<(), String> {
-    // Front sends either keyboard strings (with '+') or mouse strings ("Mouse4"/"Mouse5").
-    // We store them in separate fields.
     let audio_keyboard = normalize_keyboard_binding(&audio, SHORTCUT_AUDIO);
     let video_keyboard = normalize_keyboard_binding(&video, SHORTCUT_VIDEO);
     let leave_keyboard = normalize_keyboard_binding(&leave, SHORTCUT_LEAVE);
     let sound_keyboard = normalize_keyboard_binding(&sound, SHORTCUT_SOUND);
+    let ptt_keyboard = normalize_keyboard_binding(&ptt, SHORTCUT_PTT);
 
     let audio_mouse = normalize_mouse_binding(&audio);
     let video_mouse = normalize_mouse_binding(&video);
     let leave_mouse = normalize_mouse_binding(&leave);
     let sound_mouse = normalize_mouse_binding(&sound);
+    let ptt_mouse = normalize_mouse_binding(&ptt);
 
     {
         let bindings = app.state::<ShortcutBindings>();
@@ -255,6 +295,10 @@ pub fn set_shortcut_bindings(
             .sound_keyboard
             .lock()
             .map_err(|e| e.to_string())? = sound_keyboard.clone();
+        *bindings
+            .ptt_keyboard
+            .lock()
+            .map_err(|e| e.to_string())? = ptt_keyboard.clone();
 
         *bindings
             .audio_mouse
@@ -272,6 +316,10 @@ pub fn set_shortcut_bindings(
             .sound_mouse
             .lock()
             .map_err(|e| e.to_string())? = sound_mouse.clone();
+        *bindings
+            .ptt_mouse
+            .lock()
+            .map_err(|e| e.to_string())? = ptt_mouse.clone();
     }
 
     if let Err(e) = register_global_shortcuts_with(
@@ -280,6 +328,7 @@ pub fn set_shortcut_bindings(
         &video_keyboard,
         &leave_keyboard,
         &sound_keyboard,
+        &ptt_keyboard,
     ) {
         log::warn!(
             "[global-shortcut] set_shortcut_bindings failed: {}, re-registering defaults",
@@ -291,6 +340,7 @@ pub fn set_shortcut_bindings(
             SHORTCUT_VIDEO,
             SHORTCUT_LEAVE,
             SHORTCUT_SOUND,
+            SHORTCUT_PTT,
         );
         return Err(e.to_string());
     }
@@ -299,9 +349,17 @@ pub fn set_shortcut_bindings(
 }
 
 #[tauri::command]
-pub fn trigger_meeting_shortcut(app: tauri::AppHandle, shortcut: String) -> Result<(), String> {
-    log::info!("[mouse-shortcut] invoke trigger_meeting_shortcut shortcut={}", shortcut);
-    emit_meeting_shortcut(&app, &shortcut);
+pub fn trigger_meeting_shortcut(
+    app: tauri::AppHandle,
+    shortcut: String,
+    state: Option<String>,
+) -> Result<(), String> {
+    log::info!(
+        "[mouse-shortcut] invoke trigger_meeting_shortcut shortcut={} state={:?}",
+        shortcut,
+        state
+    );
+    emit_meeting_shortcut(&app, &shortcut, state.as_deref());
     Ok(())
 }
 
@@ -400,22 +458,20 @@ pub fn init_menu_and_shortcuts(app: &tauri::AppHandle) -> Result<(), tauri::Erro
 
     app.set_menu(menu)?;
 
-    // One menu event handler for fixed item ids.
     handle.on_menu_event(move |app_handle, event| {
         let id = event.id().as_ref();
         if id == "logout" {
             let _ = app_handle.emit("app-menu-logout", ());
         } else if id == "shortcut-mic" {
-            emit_meeting_shortcut(app_handle, "audio");
+            emit_meeting_shortcut(app_handle, "audio", None);
         } else if id == "shortcut-video" {
-            emit_meeting_shortcut(app_handle, "video");
+            emit_meeting_shortcut(app_handle, "video", None);
         } else if id == "shortcut-leave" {
-            emit_meeting_shortcut(app_handle, "leave");
+            emit_meeting_shortcut(app_handle, "leave", None);
         } else if id == "shortcut-sound" {
-            emit_meeting_shortcut(app_handle, "sound");
+            emit_meeting_shortcut(app_handle, "sound", None);
         }
     });
 
     Ok(())
 }
-
